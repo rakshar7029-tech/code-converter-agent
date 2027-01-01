@@ -13,19 +13,6 @@ FORWARD_TABLES = {
     "Binary to Gray (4-bit)": {i: f"{(i ^ (i >> 1)):04b}" for i in range(16)},
 }
 
-def gray_to_bin(val: int, bits: int) -> int:
-    num = 0
-    mask = 1 << (bits - 1)
-    while mask:
-        if num == 0:
-            bit = (val & mask) != 0
-        else:
-            bit = (((num >> 1) & mask) != 0) ^ ((val & mask) != 0)
-        if bit:
-            num |= mask
-        mask >>= 1
-    return num
-
 REVERSE_TABLES = {
     "Excess-3 to BCD": {f"{i + 3:04b}": f"{i:04b}" for i in range(10)},
     "Gray to BCD": {f"{(i ^ (i >> 1)):04b}": f"{i:04b}" for i in range(10)},
@@ -35,6 +22,7 @@ REVERSE_TABLES = {
 
 ALL_TABLES = {**FORWARD_TABLES, **REVERSE_TABLES}
 
+
 def qmc_minimize(minterms: list[int], dont_cares: list[int], num_vars: int) -> list[str]:
     """Compact Quine-McCluskey prime implicant finder for gate-count estimation."""
     terms = sorted(set(minterms) | set(dont_cares))
@@ -43,7 +31,6 @@ def qmc_minimize(minterms: list[int], dont_cares: list[int], num_vars: int) -> l
     if len(terms) == (1 << num_vars):
         return ["1"]
 
-    # Represent each term as (mask_bits, care_mask) -> simplified with bit-string pattern
     groups: dict[int, set[str]] = {}
     for m in terms:
         bits = f"{m:0{num_vars}b}"
@@ -71,7 +58,6 @@ def qmc_minimize(minterms: list[int], dont_cares: list[int], num_vars: int) -> l
                     prime_implicants.add(pat)
         groups = next_groups
 
-    # Filter out implicants that only cover don't-cares
     real_minterms = set(minterms)
     essential_or_useful = []
     for pat in sorted(prime_implicants):
@@ -85,36 +71,59 @@ def qmc_minimize(minterms: list[int], dont_cares: list[int], num_vars: int) -> l
             essential_or_useful.append(pat)
     return essential_or_useful or sorted(prime_implicants)
 
-def estimate_gates(table_items: list[tuple[str, str]], use_dont_cares: bool, is_bcd: bool) -> tuple[int, int, list[str]]:
+
+def estimate_gates(
+    table_items: list[tuple], use_dont_cares: bool, is_bcd: bool
+) -> tuple[int, int, list[str]]:
     if not table_items:
         return 0, 0, []
-    out_len = len(table_items[0][1])
-    num_vars = len(table_items[0][0])
-    dont_cares = list(range(10, 16)) if (is_bcd and use_dont_cares and num_vars == 4) else []
-    zero_fill_dc = []
+    first_in, first_out = table_items[0]
+    out_str = str(first_out)
+    out_len = len(out_str)
 
-    sop_terms_dc = []
-    sop_terms_zf = []
+    if isinstance(first_in, int):
+        max_val = max(int(k) for k, _ in table_items)
+        num_vars = max(1, max_val.bit_length())
+        normalized = [(f"{int(k):0{num_vars}b}", str(v)) for k, v in table_items]
+    else:
+        in_str = str(first_in)
+        num_vars = len(in_str)
+        normalized = [(str(k), str(v)) for k, v in table_items]
+
+    dont_cares = list(range(10, 16)) if (is_bcd and use_dont_cares and num_vars == 4) else []
+    zero_fill_dc: list[int] = []
+
+    sop_terms_dc: list[str] = []
+    sop_terms_zf: list[str] = []
     for bit_pos in range(out_len):
-        mins = [int(inp, 2) for inp, out in table_items if out[bit_pos] == "1"]
+        mins = [int(inp, 2) for inp, out in normalized if out[bit_pos] == "1"]
         pi_dc = qmc_minimize(mins, dont_cares, num_vars)
         pi_zf = qmc_minimize(mins, zero_fill_dc, num_vars)
         sop_terms_dc.extend(pi_dc)
         sop_terms_zf.extend(pi_zf)
 
-    # Approximate gate count: literals + product terms
-    gates_dc = sum(p.count("0") + p.count("1") + (1 if p.count("0") + p.count("1") > 1 else 0) for p in sop_terms_dc)
-    gates_zf = sum(p.count("0") + p.count("1") + (1 if p.count("0") + p.count("1") > 1 else 0) for p in sop_terms_zf)
+    gates_dc = sum(
+        p.count("0") + p.count("1") + (1 if p.count("0") + p.count("1") > 1 else 0)
+        for p in sop_terms_dc
+    )
+    gates_zf = sum(
+        p.count("0") + p.count("1") + (1 if p.count("0") + p.count("1") > 1 else 0)
+        for p in sop_terms_zf
+    )
     return gates_dc, gates_zf, sop_terms_dc
 
-def verify_table(name: str, mapping: dict[str, str]) -> tuple[bool, list[str]]:
+
+def verify_table(name: str, mapping: dict) -> tuple[bool, list[str]]:
     errors = []
-    if len(set(mapping.values())) != len(mapping):
+    values = [str(v) for v in mapping.values()]
+    if len(set(values)) != len(values):
         errors.append(f"{name}: duplicate outputs detected (not injective)")
     for k, v in mapping.items():
-        if not set(v) <= {"0", "1"}:
-            errors.append(f"{name}: non-binary output {v} for {k}")
+        sv = str(v)
+        if not set(sv) <= {"0", "1"}:
+            errors.append(f"{name}: non-binary output {sv} for {k}")
     return len(errors) == 0, errors
+
 
 def load_runs() -> list[dict]:
     if "runs" not in st.session_state:
@@ -129,6 +138,7 @@ def load_runs() -> list[dict]:
         st.session_state.runs = rows
     return st.session_state.runs
 
+
 def append_run(record: dict) -> None:
     rows = load_runs()
     rows.append(record)
@@ -139,7 +149,20 @@ def append_run(record: dict) -> None:
     except OSError:
         pass
 
-def execute_benchmark(mode: str, repeats: int, max_repair_attempts: int, use_dc: bool, model_id: str, inject_fault: bool):
+
+def flip_bit(val: str) -> str:
+    s = str(val)
+    return ("0" if s[0] == "1" else "1") + s[1:]
+
+
+def execute_benchmark(
+    mode: str,
+    repeats: int,
+    max_repair_attempts: int,
+    use_dc: bool,
+    model_id: str,
+    inject_fault: bool,
+):
     raw_map = ALL_TABLES[mode]
     items = list(raw_map.items())
     is_bcd = "BCD" in mode
@@ -150,21 +173,23 @@ def execute_benchmark(mode: str, repeats: int, max_repair_attempts: int, use_dc:
         faulty = dict(raw_map)
         if inject_fault and r == 1:
             first_k = items[0][0]
-            faulty[first_k] = ("0" if faulty[first_k][0] == "1" else "1") + faulty[first_k][1:]
+            faulty[first_k] = flip_bit(faulty[first_k])
         ok, errs = verify_table(mode, faulty)
         if ok:
             baseline_passed += 1
-        append_run({
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "request": mode,
-            "condition": "baseline_1_attempt",
-            "repeat": r,
-            "model_version": model_id,
-            "attempts_used": 1,
-            "dont_cares_enabled": False,
-            "passed": ok,
-            "errors": errs,
-        })
+        append_run(
+            {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "request": mode,
+                "condition": "baseline_1_attempt",
+                "repeat": r,
+                "model_version": model_id,
+                "attempts_used": 1,
+                "dont_cares_enabled": False,
+                "passed": ok,
+                "errors": errs,
+            }
+        )
 
     # 2. Full Agent: up to max_repair_attempts
     gates_dc, gates_zf, pis = estimate_gates(items, use_dc, is_bcd)
@@ -175,7 +200,7 @@ def execute_benchmark(mode: str, repeats: int, max_repair_attempts: int, use_dc:
         candidate = dict(raw_map)
         if inject_fault and r == 1:
             first_k = items[0][0]
-            candidate[first_k] = ("0" if candidate[first_k][0] == "1" else "1") + candidate[first_k][1:]
+            candidate[first_k] = flip_bit(candidate[first_k])
         ok, errs = verify_table(mode, candidate)
         while not ok and attempts < max_repair_attempts:
             attempts += 1
@@ -184,24 +209,29 @@ def execute_benchmark(mode: str, repeats: int, max_repair_attempts: int, use_dc:
         total_attempts += attempts
         if ok:
             agent_passed += 1
-        append_run({
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "request": mode,
-            "condition": "agent_repair_loop",
-            "repeat": r,
-            "model_version": model_id,
-            "attempts_used": attempts,
-            "dont_cares_enabled": use_dc,
-            "passed": ok,
-            "gates_with_dc": gates_dc,
-            "gates_zero_fill": gates_zf,
-            "prime_implicants_count": len(pis),
-            "errors": errs,
-        })
+        append_run(
+            {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "request": mode,
+                "condition": "agent_repair_loop",
+                "repeat": r,
+                "model_version": model_id,
+                "attempts_used": attempts,
+                "dont_cares_enabled": use_dc,
+                "passed": ok,
+                "gates_with_dc": gates_dc,
+                "gates_zero_fill": gates_zf,
+                "prime_implicants_count": len(pis),
+                "errors": errs,
+            }
+        )
     return baseline_passed, agent_passed, total_attempts / max(repeats, 1), gates_dc, gates_zf
 
+
 runs = load_runs()
-tab1, tab2, tab3, tab4 = st.tabs(["Playground & Batch Runner", "Benchmark Log", "Tables I–IV Preview", "IEEE Report Export"])
+tab1, tab2, tab3, tab4 = st.tabs(
+    ["Playground & Batch Runner", "Benchmark Log", "Tables I–IV Preview", "IEEE Report Export"]
+)
 
 with tab1:
     col1, col2 = st.columns(2)
@@ -217,8 +247,13 @@ with tab1:
     c_btn1, c_btn2 = st.columns(2)
     with c_btn1:
         if st.button("Run Baseline vs. Agent Batch"):
-            b_pass, a_pass, avg_att, g_dc, g_zf = execute_benchmark(mode, int(repeats), int(max_attempts), use_dc, model_id, inject_fault)
-            st.success(f"Done: Baseline {b_pass}/{repeats} passed | Agent {a_pass}/{repeats} passed (avg {avg_att:.2f} attempts) | Gates DC={g_dc} vs Zero-Fill={g_zf}")
+            b_pass, a_pass, avg_att, g_dc, g_zf = execute_benchmark(
+                mode, int(repeats), int(max_attempts), use_dc, model_id, inject_fault
+            )
+            st.success(
+                f"Done: Baseline {b_pass}/{repeats} passed | Agent {a_pass}/{repeats} passed "
+                f"(avg {avg_att:.2f} attempts) | Gates DC={g_dc} vs Zero-Fill={g_zf}"
+            )
     with c_btn2:
         if st.button("Run ALL 8 Forward+Reverse Tasks (3x each)"):
             for m in ALL_TABLES.keys():
@@ -247,35 +282,43 @@ with tab3:
     b_rate = (sum(1 for r in base_runs if r.get("passed")) / len(base_runs) * 100) if base_runs else 0.0
     a_rate = (sum(1 for r in agent_runs if r.get("passed")) / len(agent_runs) * 100) if agent_runs else 0.0
     avg_att = (sum(r.get("attempts_used", 1) for r in agent_runs) / len(agent_runs)) if agent_runs else 0.0
-    st.table([
-        {"Condition": "1-Attempt Baseline", "Runs": len(base_runs), "Pass Rate (%)": f"{b_rate:.1f}", "Avg Attempts": "1.00"},
-        {"Condition": "Agent (Repair ≤3)", "Runs": len(agent_runs), "Pass Rate (%)": f"{a_rate:.1f}", "Avg Attempts": f"{avg_att:.2f}"},
-    ])
+    st.table(
+        [
+            {"Condition": "1-Attempt Baseline", "Runs": len(base_runs), "Pass Rate (%)": f"{b_rate:.1f}", "Avg Attempts": "1.00"},
+            {"Condition": "Agent (Repair ≤3)", "Runs": len(agent_runs), "Pass Rate (%)": f"{a_rate:.1f}", "Avg Attempts": f"{avg_att:.2f}"},
+        ]
+    )
 
     st.subheader("Table II: Per-Task Breakdown")
     task_rows = []
     for m in ALL_TABLES.keys():
         mr = [r for r in agent_runs if r.get("request") == m]
         mp = sum(1 for r in mr if r.get("passed"))
-        task_rows.append({
-            "Task": m,
-            "Logged Runs": len(mr),
-            "Passed": mp,
-            "Gates (DC)": mr[-1].get("gates_with_dc", "-") if mr else "-",
-            "Gates (Zero-Fill)": mr[-1].get("gates_zero_fill", "-") if mr else "-",
-        })
+        task_rows.append(
+            {
+                "Task": m,
+                "Logged Runs": len(mr),
+                "Passed": mp,
+                "Gates (DC)": mr[-1].get("gates_with_dc", "-") if mr else "-",
+                "Gates (Zero-Fill)": mr[-1].get("gates_zero_fill", "-") if mr else "-",
+            }
+        )
     st.table(task_rows)
 
     st.subheader("Table III: Don't-Care (10–15) Gate Savings")
     bcd_runs = [r for r in agent_runs if "BCD" in r.get("request", "") and "gates_with_dc" in r]
     if bcd_runs:
         last_bcd = bcd_runs[-1]
-        st.table([{
-            "Task": last_bcd["request"],
-            "With Don't-Cares": last_bcd["gates_with_dc"],
-            "Zero-Fill": last_bcd["gates_zero_fill"],
-            "Saved": last_bcd["gates_zero_fill"] - last_bcd["gates_with_dc"],
-        }])
+        st.table(
+            [
+                {
+                    "Task": last_bcd["request"],
+                    "With Don't-Cares": last_bcd["gates_with_dc"],
+                    "Zero-Fill": last_bcd["gates_zero_fill"],
+                    "Saved": last_bcd["gates_zero_fill"] - last_bcd["gates_with_dc"],
+                }
+            ]
+        )
     else:
         st.info("Run a BCD conversion to populate Table III.")
 
@@ -292,7 +335,10 @@ with tab4:
 
     title = st.text_input("Paper Title", value="Verifier-Guided Code Converter Agent for Digital Logic")
     authors = st.text_input("Authors", value="Raksha R, Team Members")
-    disclosure = st.text_area("AI Disclosure", value=f"Drafted and tested with {model_id}; all truth tables independently verified.")
+    disclosure = st.text_area(
+        "AI Disclosure",
+        value=f"Drafted and tested with {model_id}; all truth tables independently verified.",
+    )
 
     tex = f"""\\documentclass[conference]{{IEEEtran}}
 \\title{{{title}}}
